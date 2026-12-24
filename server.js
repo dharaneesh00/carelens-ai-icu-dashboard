@@ -1,0 +1,333 @@
+import http from 'node:http';
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+import os from 'node:os';
+import { randomBytes, randomInt, createHash, scrypt as derive, timingSafeEqual } from 'node:crypto';
+import nodemailer from 'nodemailer';
+import { promisify } from 'node:util';
+import { PacketParser } from './protocol.js';
+import { WebSocketServer } from 'ws';
+
+const scrypt = promisify(derive);
+const base = path.dirname(fileURLToPath(import.meta.url));
+const root = path.join(base,'static'), dataDir = path.join(base,'.data');
+const usersFile = path.join(dataDir,'users.json');
+let users = {};
+try { users=JSON.parse(await readFile(usersFile,'utf8')); } catch(e) { if(e.code!=='ENOENT') throw e; }
+const sessions = new Map(), cameras = new Map(), events = [], otpChallenges = new Map();
+const kvUrl=process.env.KV_REST_API_URL||process.env.UPSTASH_REDIS_REST_URL||'';
+const kvToken=process.env.KV_REST_API_TOKEN||process.env.UPSTASH_REDIS_REST_TOKEN||'';
+const hasKV=!!(kvUrl&&kvToken);
+let nextId=1, registration = Promise.resolve();
+const now = () => Date.now()/1000;
+function requireAccountStorage() {
+  if((process.env.VERCEL||process.env.NODE_ENV==='production')&&!hasKV) throw new Error('Account storage is not configured. Add KV_REST_API_URL and KV_REST_API_TOKEN in the deployment environment, then redeploy.');
+  if((kvUrl&&!kvToken)||(!kvUrl&&kvToken)) throw new Error('Both KV_REST_API_URL and KV_REST_API_TOKEN are required.');
+}
+async function kv(command,...args) {
+  const response=await fetch(kvUrl,{method:'POST',headers:{Authorization:'Bearer '+kvToken,'Content-Type':'application/json'},body:JSON.stringify([command,...args])});
+  let result;
+  try {result=await response.json();} catch {throw new Error('Persistent account storage returned an invalid response.');}
+  if(!response.ok||result.error) throw new Error('Persistent account storage request failed. Check the Vercel KV credentials.');
+  return result.result;
+}
+const accountKey=email=>'carelens:account:'+createHash('sha256').update(email).digest('hex');
+const sessionKey=value=>'carelens:session:'+value;
+const challengeKey=email=>'carelens:otp:'+createHash('sha256').update(email).digest('hex');
+async function findAccount(email) {
+  requireAccountStorage();
+  if(hasKV) {const value=await kv('GET',accountKey(email));return value?JSON.parse(value):null;}
+  return users[email]||null;
+}
+async function saveAccount(account,onlyNew=false) {
+  requireAccountStorage();
+  if(hasKV) return await kv('SET',accountKey(account.email),JSON.stringify(account),...(onlyNew?['NX']:[]))==='OK';
+  if(onlyNew&&Object.hasOwn(users,account.email)) return false;
+  const updated={...users,[account.email]:account};
+  await mkdir(dataDir,{recursive:true,mode:0o700});
+  await writeFile(usersFile+'.tmp',JSON.stringify(updated),{mode:0o600});
+  await rename(usersFile+'.tmp',usersFile);users=updated;return true;
+}
+async function saveSession(value,user) {
+  const session={user,expires:Date.now()+28800000};
+  if(hasKV) await kv('SET',sessionKey(value),JSON.stringify(session),'EX','28800');
+  else sessions.set(value,session);
+}
+async function clearSession(value) {
+  if(hasKV) await kv('DEL',sessionKey(value));
+  sessions.delete(value);
+}
+async function findChallenge(email) {
+  if(hasKV) {const value=await kv('GET',challengeKey(email));return value?JSON.parse(value):null;}
+  return otpChallenges.get(email)||null;
+}
+async function saveChallenge(email,challenge) {
+  if(hasKV) await kv('SET',challengeKey(email),JSON.stringify(challenge),'EX',String(Math.max(1,Math.ceil((challenge.expires-Date.now())/1000))));
+  else otpChallenges.set(email,challenge);
+}
+async function deleteChallenge(email) {
+  if(hasKV) await kv('DEL',challengeKey(email));
+  otpChallenges.delete(email);
+}
+function event(c, kind, message, severity='warning') {
+  events.unshift({id:randomBytes(8).toString('hex'),camera:c.id, name:c.name, kind,message,severity,timestamp:now()});
+  if(events.length>1000) events.pop();
+}
+function transition(c, key, active, message) {
+  if(active && !c.conditions[key]) event(c,key,message);
+  c.conditions[key]=active;
+}
+function publicCamera(c) {
+  const prediction=c.prediction?{...c.prediction,prediction_age_ms:Math.max(0,Math.floor((now()-c.prediction.timestamp)*1000))}:null;
+  return {id:c.id,name:c.name,study:c.study,deviceIdentity:c.deviceIdentity,transport:'wifi',connected:c.connected,running:c.running,error:c.error,
+    activeConditions:Object.values(c.conditions).filter(Boolean).length,activeAlarmConditions:(Number(!!c.conditions.movement)+Number(!!c.conditions.mask-alarm)),
+    activeAlerts:events.filter(e=>e.camera===c.id && c.conditions[e.kind]).filter((e,i,a)=>a.findIndex(x=>x.kind===e.kind)===i).map(e=>e.message),prediction,frame_id:c.deviceFrameId??c.frameId,frame_seq:c.frameId,camera_fps:c.camera_fps,inference_fps:c.inference_fps,
+    latency:c.latency,history:c.history.slice(-120),now:now()};
+}
+function addCamera(name) {
+  const id=String(nextId++);
+  const c={id,name:name||'Camera '+id,study:'',connected:false,running:false,error:'',prediction:null,
+    frame:null,frameId:0,deviceFrameId:null,lastInferenceId:null,camera_fps:0,inference_fps:0,latency:0,history:[],conditions:{},device:null,transport:'wifi',deviceIdentity:'',generation:0};
+  cameras.set(id,c); return c;
+}
+for(let i=0;i<3;i++) addCamera();
+function accept(c,jpeg,p) {
+  if(jpeg) {
+    c.frame=jpeg;c.frameId++;
+    if(Number.isSafeInteger(p.frame_id)&&p.frame_id>=0) c.deviceFrameId=p.frame_id;
+  }
+  for(const k of ['camera_fps','inference_fps','latency'])
+    c[k]=typeof p[k]==='number' && Number.isFinite(p[k]) && p[k]>=0 ? p[k] : 0;
+  c.error=''; transition(c,'packet',false);
+  if(!c.running) return;
+  const predictionFields=['face','pain','pain_score','left_eye','right_eye','eyes','mask','person_moving','motion_detected'];
+  if(!predictionFields.some(k=>Object.hasOwn(p,k))) return;
+  const inferenceId=p.inference_id===undefined||p.inference_id===null?'':String(p.inference_id);
+  if(inferenceId && inferenceId===c.lastInferenceId) return;
+  if(inferenceId) c.lastInferenceId=inferenceId;
+  const receivedAt=now(), ageMs=typeof p.prediction_age_ms==='number'&&Number.isFinite(p.prediction_age_ms)&&p.prediction_age_ms>=0?p.prediction_age_ms:0;
+  const combinedEyes=['OPEN','CLOSED','MIXED','UNKNOWN'].includes(p.eyes)?p.eyes:'UNKNOWN';
+  const pred={timestamp:receivedAt-ageMs/1000,frame_id:Number.isSafeInteger(p.frame_id)&&p.frame_id>=0?p.frame_id:c.deviceFrameId,
+    inference_id:inferenceId||null,prediction_age_ms:ageMs,face:typeof p.face==='boolean'?p.face:null,
+    pain_score:typeof p.pain_score==='number' && Number.isFinite(p.pain_score) && p.pain_score>=0 && p.pain_score<=1?p.pain_score:null,
+    pain:typeof p.pain==='boolean'?p.pain:null,person_moving:typeof p.person_moving==='boolean'?p.person_moving:(typeof p.motion_detected==='boolean'?p.motion_detected:null)};
+  for(const k of ['left_eye','right_eye']) pred[k]=['OPEN','CLOSED','UNKNOWN'].includes(p[k])?p[k]:'UNKNOWN';
+  pred.eyes=combinedEyes;
+  pred.mask=['PROPER','DISPLACED','ABSENT','UNKNOWN'].includes(p.mask)?p.mask:'UNKNOWN';
+  c.prediction=pred; c.history.push(pred);
+  if(c.history.length>5000) c.history.shift();
+  transition(c,'face',pred.face===false,'Face not detected.');
+  transition(c,'pain',pred.face===true && pred.pain===true,'Pain classifier flagged a pattern for research review.');
+  transition(c,'eyes',pred.face===true && [pred.left_eye,pred.right_eye,pred.eyes].includes('CLOSED'),'Eye closure reported by the model.');
+  transition(c,'eyes-open',pred.face===true && [pred.left_eye,pred.right_eye,pred.eyes].includes('OPEN'),'Open eye state reported by the model.');
+  transition(c,'movement',pred.person_moving===true,'Person movement detected by the camera.');
+  transition(c,'mask-alarm',pred.mask==='DISPLACED'||pred.mask==='ABSENT','Oxygen mask classified as '+pred.mask+'.');
+  transition(c,'stale',false);
+}
+setInterval(()=>{
+  for(const c of cameras.values()) {
+    const stale=c.connected && c.running && now()-(c.prediction?.timestamp||c.started||now())>3;
+    transition(c,'stale',stale,'Prediction stream is stale.');
+  }
+},1000);
+async function closeDevice(c) {
+  c.generation++;
+  const dev=c.device; c.device=null; c.pairingToken='';
+  c.connected=false; c.running=false; c.frame=null; c.prediction=null;c.deviceFrameId=null;c.lastInferenceId=null;
+  c.camera_fps=0; c.inference_fps=0; c.latency=0; c.conditions={};
+  if(dev?.readyState===1) { try {dev.send('S');dev.close();} catch {} }
+}
+async function prepareWifi(c) {
+  await closeDevice(c);
+  c.transport='wifi';
+  c.error='';
+  return {};
+}
+async function command(c,cmd) {
+  if(!['R','S','P'].includes(cmd)) throw new Error('Invalid command');
+  if(!c.connected || !c.device) throw new Error('Camera is disconnected');
+  if(c.device.readyState!==1) throw new Error('ESP32 Wi-Fi stream is disconnected');
+  c.device.send(cmd);
+  if(cmd==='R') { c.running=true; c.prediction=null; c.started=now(); c.conditions={}; }
+  if(cmd==='S') { c.running=false; c.prediction=null; c.conditions={}; }
+  event(c,'command',({R:'Start',S:'Stop',P:'Readiness check'})[cmd]+' command sent.','info');
+}
+function token(req) {
+  return (req.headers.cookie||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('icu_session='))?.slice(12)||'';
+}
+async function authorized(req) {
+  const value=token(req);
+  let session;
+  if(hasKV&&value) {const stored=await kv('GET',sessionKey(value));session=stored?JSON.parse(stored):null;}
+  else session=sessions.get(value);
+  return session && session.expires>Date.now() ? session.user : null;
+}
+function sameRequestOrigin(req) {
+  const origin=req.headers.origin;
+  if(!origin) return true;
+  try {
+    const first=value=>String(value||'').split(',')[0].trim();
+    const host=(first(req.headers['x-forwarded-host'])||first(req.headers.host)).toLowerCase();
+    const protocol=(first(req.headers['x-forwarded-proto'])||(req.socket.encrypted?'https':'http')).toLowerCase();
+    const parsed=new URL(origin);
+    return ['http:','https:'].includes(parsed.protocol)&&!parsed.username&&!parsed.password&&parsed.origin===protocol+'://'+host;
+  } catch {return false;}
+}
+function send(res,body,status=200,type='application/json',headers={}) {
+  if(type==='application/json') body=JSON.stringify(body);
+  res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers});
+  res.end(body);
+}
+async function readBody(req) {
+  let size=0,chunks=[];
+  for await(const chunk of req) {
+    size+=chunk.length; if(size>8192) throw new Error('Request too large'); chunks.push(chunk);
+  }
+  const data=JSON.parse(Buffer.concat(chunks).toString()||'{}');
+  if(!data || typeof data!=='object' || Array.isArray(data)) throw new Error('Invalid request');
+  return data;
+}
+function normalizedEmail(value) { return String(value||'').trim().toLowerCase(); }
+async function register(data) {
+  const email=normalizedEmail(data.email), name=String(data.name||'').trim().slice(0,80), password=String(data.password||'');
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length>254) throw new Error('Enter a valid email address.');
+  if(!name) throw new Error('Enter your name.');
+  if(password.length<10 || password.length>128) throw new Error('Use a password between 10 and 128 characters.');
+  if(await findAccount(email)) throw new Error('An account already exists for this email.');
+  const salt=randomBytes(16).toString('hex'), hash=(await scrypt(password,salt,64)).toString('hex');
+  if(!await saveAccount({email,name,salt,hash},true)) throw new Error('An account already exists for this email.');
+  return email;
+}
+async function login(data) {
+  const email=normalizedEmail(data.email), password=String(data.password||'');
+  const record=await findAccount(email);
+  const hash=await scrypt(password.slice(0,128),record?.salt||'invalid-account',64);
+  if(!record || password.length>128 || !timingSafeEqual(hash,Buffer.from(record.hash,'hex')))
+    throw new Error('Incorrect email or password.');
+  return email;
+}
+async function sendRecoveryOtp(email) {
+  const account=await findAccount(email);
+  if(!account) return;
+  const gmail=process.env.GMAIL_USER, appPassword=process.env.GMAIL_APP_PASSWORD;
+  if(!gmail||!appPassword) throw new Error('Gmail recovery is not configured. Set GMAIL_USER and GMAIL_APP_PASSWORD.');
+  const last=await findChallenge(email);
+  if(last?.sentAt && Date.now()-last.sentAt<60000) throw new Error('Wait one minute before requesting another code.');
+  const otp=String(randomInt(0,1000000)).padStart(6,'0');
+  const salt=randomBytes(16).toString('hex');
+  const digest=createHash('sha256').update(salt+otp).digest('hex');
+  const mailer=nodemailer.createTransport({service:'gmail',auth:{user:gmail,pass:appPassword}});
+  await mailer.sendMail({from:gmail,to:email,subject:'CareLens AI password recovery code',
+    text:'Your CareLens AI recovery code is '+otp+'. It expires in five minutes. If you did not request this code, ignore this email.'});
+  await saveChallenge(email,{salt,digest,expires:Date.now()+300000,sentAt:Date.now(),attempts:0});
+}
+async function resetPassword(data) {
+  const email=normalizedEmail(data.email), otp=String(data.otp||''), password=String(data.password||'');
+  const challenge=await findChallenge(email);
+  if(!challenge||Date.now()>challenge.expires||challenge.attempts>=5) {await deleteChallenge(email);throw new Error('Code expired. Request a new one.');}
+  if(!/^[0-9]{6}$/.test(otp)||createHash('sha256').update(challenge.salt+otp).digest('hex')!==challenge.digest) {
+    challenge.attempts++;await saveChallenge(email,challenge);throw new Error('The code is incorrect.');
+  }
+  if(password.length<10||password.length>128) throw new Error('Use a password between 10 and 128 characters.');
+  const account=await findAccount(email);if(!account) throw new Error('Account not found.');
+  const salt=randomBytes(16).toString('hex'),hash=(await scrypt(password,salt,64)).toString('hex');
+  await saveAccount({...account,salt,hash});
+  await deleteChallenge(email);return email;
+}
+const files={'/login':['index.html','text/html; charset=utf-8'],'/signup':['index.html','text/html; charset=utf-8'],'/workspace':['index.html','text/html; charset=utf-8'],'/':['index.html','text/html; charset=utf-8'],'/style.css':['style.css','text/css'],'/app.js':['app.js','text/javascript'],'/deck-shield.png':['deck-shield.png','image/png'],'/deck-plus.png':['deck-plus.png','image/png'],'/deck-camera-lens.png':['deck-camera-lens.png','image/png'],};
+const server=http.createServer(async(req,res)=>{
+  try {
+    const url=new URL(req.url,'http://127.0.0.1'), route=url.pathname;
+    if(req.method==='GET' && files[route]) {
+      const [file,type]=files[route]; return send(res,await readFile(path.join(root,file)),200,type);
+    }
+    if(req.method==='POST' && !sameRequestOrigin(req))
+      return send(res,{error:'Invalid origin'},403);
+    if(req.method==='GET' && route==='/api/session') return send(res,{user:await authorized(req)});
+    if(req.method==='POST' && route==='/api/forgot-password') {
+      const data=await readBody(req),email=normalizedEmail(data.email);
+      await sendRecoveryOtp(email);
+      return send(res,{ok:true,message:'If the account exists, a recovery code has been sent.'});
+    }
+    if(req.method==='POST' && route==='/api/reset-password') {
+      const data=await readBody(req),email=await resetPassword(data);
+      return send(res,{ok:true,email});
+    }
+    if(req.method==='POST' && ['/api/login','/api/signup'].includes(route)) {
+      const data=await readBody(req);
+      let user;
+      if(route==='/api/signup') {
+        const task=registration.then(()=>register(data)); registration=task.catch(()=>{}); user=await task;
+      } else user=await login(data);
+      const t=randomBytes(32).toString('hex'); await saveSession(t,user);
+      const secure=String(req.headers['x-forwarded-proto']||'').split(',')[0].trim().toLowerCase()==='https'||!!req.socket.encrypted;
+      return send(res,{user},200,'application/json',{'Set-Cookie':'icu_session='+t+'; HttpOnly; SameSite=Strict; Path=/'+(secure?'; Secure':'')});
+    }
+    const user=await authorized(req);
+    if(!user) return send(res,{error:'Sign in required'},401);
+    if(req.method==='GET' && route==='/api/state') return send(res,{lanHosts:Object.values(os.networkInterfaces()).flat().filter(n=>n?.family==='IPv4'&&!n.internal).map(n=>n.address),cameras:[...cameras.values()].map(publicCamera),events:events.slice(0,200),user});
+    if(req.method==='GET' && route==='/api/frame') {
+      const c=cameras.get(url.searchParams.get('id'));
+      if(!c?.connected || !c.frame) return send(res,{},404);
+      const after=Number(url.searchParams.get('after')||-1);
+      if(c.frameId===after) return send(res,{},204);
+      return send(res,c.frame,200,'image/jpeg',{'X-Frame-ID':String(c.frameId)});
+    }
+    if(req.method==='GET' && route==='/api/export') {
+      const c=cameras.get(url.searchParams.get('id')); if(!c) return send(res,{},404);
+      const keys=['timestamp','frame_id','inference_id','prediction_age_ms','face','pain_score','pain','person_moving','left_eye','right_eye','eyes','mask'];
+      const esc=v=>'"'+String(v??'').replaceAll('"','""')+'"';
+      const csv=[keys.join(','),...c.history.map(p=>keys.map(k=>esc(p[k])).join(','))].join('\n');
+      return send(res,csv,200,'text/csv',{'Content-Disposition':'attachment; filename="camera-'+c.id+'.csv"'});
+    }
+    if(req.method==='POST') {
+      const data=await readBody(req);
+      if(route==='/api/logout') {await clearSession(token(req)); return send(res,{ok:true},200,'application/json',{'Set-Cookie':'icu_session=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/'});}
+      if(route==='/api/cameras') {
+        if(cameras.size>=32) throw new Error('Camera limit reached.');
+        const name=String(data.name||'').trim().slice(0,40);
+        const c=addCamera(name); c.study=String(data.study||'').trim().slice(0,40); return send(res,c.id);
+      }
+      const c=cameras.get(String(data.id));
+      if(!c) return send(res,{error:'Camera not found'},404);
+      if(route==='/api/assign') {
+        c.name=String(data.name||c.name).trim().slice(0,40)||c.name;
+        c.study=String(data.study||'').trim().slice(0,40);
+      } else if(route==='/api/connect') {
+        try {const connection=await prepareWifi(c); return send(res,{ok:true,pairingToken:connection.pairingToken,host:req.headers.host});}
+        catch(e) {c.error=e.message; c.connected=false; event(c,'connection',e.message); throw e;}
+      } else if(route==='/api/disconnect') {
+        await closeDevice(c); c.error=''; event(c,'disconnected','Camera disconnected.','info');
+      } else if(route==='/api/control') await command(c,data.command);
+      else return send(res,{},404);
+      return send(res,{ok:true});
+    }
+    return send(res,{},404);
+  } catch(e) {if(!res.headersSent) send(res,{error:e.message||'Request failed'},400);}
+});
+const deviceSockets=new WebSocketServer({noServer:true,maxPayload:4_100_000,perMessageDeflate:false});
+server.on('upgrade',(req,socket,head)=>{
+  const u=new URL(req.url,'http://localhost');
+  if(u.pathname!=='/device'){socket.destroy();return;}
+  const identity=(u.searchParams.get('deviceId')||'').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,40);
+  if(identity.length<6) {socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');socket.destroy();return;}
+  let c=[...cameras.values()].find(x=>x.deviceIdentity===identity);
+  if(!c) {
+    c=[...cameras.values()].find(x=>!x.deviceIdentity&&!x.connected);
+    if(!c)c=addCamera();
+    c.deviceIdentity=identity;
+    c.name='Camera '+c.id;
+  }
+  deviceSockets.handleUpgrade(req,socket,head,ws=>deviceSockets.emit('connection',ws,req,c));
+});
+deviceSockets.on('connection',(ws,req,c)=>{
+  if(c.device?.readyState===1)c.device.close();
+  c.device=ws;c.connected=true;c.transport='wifi';c.error='';c.conditions={};c.deviceFrameId=null;c.lastInferenceId=null;
+  const parser=new PacketParser((jpeg,p)=>accept(c,jpeg,p),error=>{c.error=error;transition(c,'packet',true,error);});
+  ws.on('message',(msg,isBinary)=>{if(!isBinary){return;}parser.push(Buffer.from(msg));});
+  ws.on('close',()=>{if(c.device===ws){c.device=null;c.connected=false;c.running=false;c.frame=null;c.prediction=null;c.error='ESP32 Wi-Fi connection lost';event(c,'connection',c.error);}});
+  ws.on('error',()=>{c.error='ESP32 Wi-Fi connection error';});
+  event(c,'connected','ESP32 connected over Wi-Fi.','info');
+});
+server.listen(Number(process.env.PORT||8080),'0.0.0.0',()=>console.log('CareLens AI: http://127.0.0.1:'+server.address().port));

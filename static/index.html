@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CareLens AI | ICU Research</title><link rel="stylesheet" href="/style.css?v=carelens-ai-9"></head>
+<body>
+<div id="intro" class="intro" aria-label="Loading CareLens AI">
+ <div class="logo-stage" aria-hidden="true">
+  <div class="logo-assembly">
+   <div class="intro-shield"><img src="/deck-shield.png" alt=""></div>
+   <div class="intro-plus"><img src="/deck-plus.png" alt=""></div>
+   <div class="intro-lens"><img src="/deck-camera-lens.png" alt=""></div>
+  </div>
+ </div>
+</div>
+<div id="auth" class="auth">
+ <div class="auth-art"><div class="art-brand"><span class="logo">⌁</span> CareLens AI <span class="brand-caption">ICU RESEARCH SYSTEMS</span></div><div class="art-copy"><div class="eyebrow light">CONNECTED CARE · EMBEDDED INTELLIGENCE</div><h1>ICU Observation<br>Workspace.</h1><p>A unified workspace for bedside camera research and on-device inference.</p>
+ <div class="feature-grid">
+  <article><span>▣</span><b>Centralised ICU Dashboard</b><p>A single view of connected patients, camera modules and research observations.</p></article>
+  <article><span>⌁</span><b>Alarm Dashboard</b><p>Live camera alerts, timestamps and review cues for the research team.</p></article>
+  <article><span>⌘</span><b>Multi-ICU Command Centre</b><p>Separate camera flows for multiple ICU rooms and study IDs.</p></article>
+  <article><span>◫</span><b>Mobile Access</b><p>Responsive monitoring views for phones and tablets.</p></article>
+  <article class="feature-wide"><span>⌕</span><b>Web Access</b><p>Browser-based access to connected camera feeds and timestamped embedded predictions.</p></article>
+ </div></div><div class="art-foot">CARELENS AI &nbsp; / &nbsp; RESEARCH PROTOTYPE</div></div>
+ <div class="auth-form"><div class="form-inner"><h2 id="authTitle">Welcome back</h2><p id="authSubtitle">Sign in to your ICU research workspace.</p>
+ <div class="tabs"><a id="loginTab" href="/login" class="selected">Sign in</a><a id="signupTab" href="/signup">Create account</a></div>
+ <form id="authForm"><label id="nameLabel" class="hidden">Full name<input id="displayName" autocomplete="name" placeholder="Your name"></label><label>Email<input id="email" type="email" autocomplete="email" required placeholder="you@gmail.com"></label><label>Password<span class="password-wrap"><input id="password" type="password" autocomplete="current-password" required placeholder="Enter password"><button type="button" id="reveal" aria-label="Show password">Show</button></span></label>
+ <label id="confirmLabel" class="hidden">Confirm password<input id="confirmPassword" type="password" autocomplete="new-password" placeholder="Repeat password"></label>
+ <p id="authError" class="error" role="alert"></p><button class="primary full" id="authSubmit">Sign in →</button></form><button type="button" class="forgot-link" id="forgotLink">Forgot password?</button><div id="recovery" class="recovery hidden"><h3>Recover your account</h3><p>We’ll email a one-time code to your Gmail address.</p><label>Email<input id="recoveryEmail" type="email" autocomplete="email" placeholder="you@gmail.com"></label><button type="button" id="sendOtp" class="outline full">Send recovery code</button><div id="otpFields" class="hidden"><label>6-digit code<input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456"></label><label>New password<input id="newPassword" type="password" autocomplete="new-password" placeholder="At least 10 characters"></label><button type="button" id="resetPassword" class="primary full">Reset password</button></div><p id="recoveryMessage" class="error" role="status"></p><button type="button" id="backLogin" class="forgot-link">Back to sign in</button></div><p class="auth-note">Research prototype · Not clinically validated</p></div></div>
+</div>
+<div id="app" class="app hidden">
+ <aside><div class="brand"><span class="logo">⌁</span> CareLens AI</div><div class="workspace"><span class="ws-icon">✚</span><div><b>ICU Research</b><small>Hospital workspace</small></div></div>
+ <div class="side-label">WORKSPACE</div><nav><button class="nav active" data-page="monitor"><span>▦</span> ICU monitor</button><button class="nav" data-page="devices"><span>▣</span> Camera modules</button><button class="nav" data-page="notifications"><span>♧</span> Notifications <b id="navCount"></b></button><button class="nav" data-page="logs"><span>◷</span> Prediction logs</button></nav>
+ <div class="side-end"><div class="research">ⓘ <b>Research prototype</b><p>Not a clinically validated medical device.</p></div><button id="logout" class="account"><span class="avatar">R</span><span><b id="userName">Researcher</b><small>Sign out</small></span></button></div></aside>
+ <main><header><div>Workspace <span class="slash">/</span> <b id="crumb">ICU monitor</b></div><div class="head-right"><span id="clock"></span><button id="sound" class="outline sound" aria-pressed="false">♬ Alarm muted</button><button id="bell" class="bell" aria-label="Open notifications">♧ <b id="bellCount"></b></button></div></header>
+ <div class="content">
+ <section id="monitor" class="page">
+ <div class="eyebrow"><span class="line"></span> BEDSIDE RESEARCH</div><div class="heading"><div><h1>ICU monitor</h1><p>Connected camera modules and on-device predictions.</p></div><button class="primary" id="manage">Manage cameras →</button></div>
+ <div class="summary"><div><small>Connected modules</small><b id="connectedCount">0 <em>/ 3</em></b></div><div><small>Monitoring</small><b id="runningCount">0</b></div><div><small>Active conditions</small><b id="conditionCount">0</b></div><div><small>Connection</small><b class="connection" id="overall">○ Offline</b></div></div>
+ <div class="section-title"><div><div class="eyebrow">DEVICE WORKSPACE</div><h2>Camera modules</h2><p class="switch-help">Select a connected camera to view its live feed and predictions.</p></div><div class="monitor-actions"><label class="camera-switch-label" for="monitorCameraSelect">View camera<select id="monitorCameraSelect" aria-label="Select camera to view"><option value="">No camera connected</option></select></label><button class="outline" id="addCamera">＋ Add camera</button></div></div>
+ <div id="cameraTabs" class="camera-tabs"></div>
+ <div id="noDevices" class="no-devices card"><div class="empty-mark" aria-label="Camera blocked">⊘</div><h2>No camera connected</h2><p>Connect an ESP32-S3-CAM in Camera modules to display its live feed and predictions.</p><button class="primary" id="setup">Set up camera →</button></div>
+ <div class="monitor-grid hidden" id="monitorGrid"><article class="card preview-card"><div class="card-head"><div><div class="eyebrow">WI-FI CAMERA</div><h2 id="cameraTitle">Camera 1</h2></div><span class="badge" id="cameraStatus">Disconnected</span></div>
+ <div class="preview"><img id="frame" class="hidden" alt="Live ESP32 camera frame"><div id="empty" class="empty"><div class="camera-icon"><svg viewBox="0 0 48 48" fill="none"><rect x="5" y="13" width="38" height="26" rx="6"/><circle cx="24" cy="26" r="8"/><path d="M14 13l4-6h12l4 6 M5 5l38 38"/></svg></div><b>Camera feed unavailable</b><span>Connect an ESP32-S3-CAM module to view its feed.</span></div><div class="preview-label">● &nbsp; <span id="previewLabel">NO SIGNAL</span></div></div>
+ <div class="controls"><button class="primary" id="start">▶ Start</button><button class="outline" id="stop">■ Stop</button><button class="outline" id="reconnect">↻ Reconnect</button></div></article>
+ <article class="card results"><div class="card-head"><div><div class="eyebrow">ON-DEVICE AI</div><h2>Inference results</h2></div><span class="badge" id="fresh">No data</span></div>
+ <div class="result-row"><span>Face detection</span><b id="face">—</b></div>
+ <div class="result-row"><span>Pain indicator</span><b id="pain">—</b></div>
+ <div class="score"><small>Model score · research only</small><b id="score">—</b><div class="track"><i id="meter"></i></div></div>
+ <div class="result-row"><span>Left eye</span><b id="left">—</b></div><div class="result-row"><span>Right eye</span><b id="right">—</b></div><div class="result-row"><span>Combined eyes</span><b id="eyes">—</b></div><div class="result-row"><span>Oxygen mask</span><b id="mask">UNKNOWN</b></div></article></div>
+ <div class="telemetry card hidden" id="telemetry"><div><div class="eyebrow">SYSTEM TELEMETRY</div><h2>Performance</h2></div><div><small>Preview FPS</small><b id="fps">—</b></div><div><small>Inference FPS</small><b id="aiFps">—</b></div><div><small>Latency</small><b id="latency">—</b></div></div>
+ <div id="inlineAlert" class="inline-alert hidden" role="status"></div>
+ <div class="disclaimer">ⓘ &nbsp; Research prototype. Model scores do not establish clinical certainty.</div>
+ </section>
+ <section id="devices" class="page hidden"><div class="section-title device-title"><div><div class="eyebrow">CONNECTION SETTINGS</div><h1>Camera modules</h1></div><button class="primary" id="addDevice">＋ Add camera</button></div><p>Each ESP32-S3-CAM connects over the same Wi-Fi using its unique device ID. The matching camera card updates when its module comes online.</p><div class="wifi-endpoint" id="wifiEndpoint">Waiting for ESP32 modules. Camera feeds and predictions appear only after a module connects.</div><div id="deviceTabs" class="camera-tabs device-tabs" aria-label="Camera modules"></div><div id="deviceCards" class="device-list"></div><p id="deviceMessage" role="status"></p></section>
+ <section id="notifications" class="page hidden"><div class="eyebrow">EVENT CENTER</div><h1>Notifications</h1><p>Camera connections, stream failures and research review cues.</p><div class="card event-list" id="events"></div></section>
+ <section id="logs" class="page hidden"><div class="eyebrow">RESEARCH RECORDS</div><h1>Prediction logs</h1><p>Timestamped outputs for the selected camera.</p><div class="log-tools"><select id="logCamera"></select><button class="outline" id="export">↓ Export CSV</button></div><div class="card table-scroll"><table><thead><tr><th>Time</th><th>Face</th><th>Score</th><th>Eyes</th><th>Mask</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+ </div></main></div>
+<dialog id="moduleDialog"><form id="moduleForm"><div class="eyebrow">CAMERA ASSIGNMENT</div><h2 id="moduleHeading">Add camera module</h2>
+ <label>Module name<input id="moduleName" maxlength="40" required placeholder="Camera 4"></label>
+ <label>Bed or study ID<input id="studyId" maxlength="40" placeholder="Bed 04 / Study 004"></label>
+ <p class="dialog-note">Use a non-identifying study or bed ID.</p>
+ <div class="controls"><button type="submit" class="primary">Save module</button><button type="button" class="outline" id="cancelModule">Cancel</button></div>
+ </form></dialog>
+<div id="toast" class="toast hidden" role="status"></div>
+<script src="/app.js?v=camera-add-9"></script></body></html>

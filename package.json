@@ -1,0 +1,10 @@
+{
+  "name": "carelens-ai-icu-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ICU research monitoring dashboard",
+  "type": "module",
+  "scripts": {"start": "node server.js", "test": "node --test"},
+  "engines": {"node": ">=18"},
+  "dependencies": {"ws": "^8.18.0", "nodemailer": "^6.10.0"}
+}
