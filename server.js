@@ -26,10 +26,23 @@ function requireAccountStorage() {
   if((kvUrl&&!kvToken)||(!kvUrl&&kvToken)) throw new Error('Both KV_REST_API_URL and KV_REST_API_TOKEN are required.');
 }
 async function kv(command,...args) {
-  const response=await fetch(kvUrl,{method:'POST',headers:{Authorization:'Bearer '+kvToken,'Content-Type':'application/json'},body:JSON.stringify([command,...args])});
+  let response;
+  try {
+    response=await fetch(kvUrl,{method:'POST',headers:{Authorization:'Bearer '+kvToken,'Content-Type':'application/json'},body:JSON.stringify([command,...args])});
+  } catch(e) {
+    console.error('Account storage transport failed:',e?.cause?.code||e?.name||'network error');
+    throw new Error('Persistent account storage is unreachable. Check the REST URL and try again.');
+  }
   let result;
-  try {result=await response.json();} catch {throw new Error('Persistent account storage returned an invalid response.');}
-  if(!response.ok||result.error) throw new Error('Persistent account storage request failed. Check the Vercel KV credentials.');
+  try {result=await response.json();} catch {
+    console.error('Account storage returned a non-JSON response; HTTP status:',response.status);
+    throw new Error('Persistent account storage returned an invalid response. Check the REST URL.');
+  }
+  if(!response.ok||result.error) {
+    const providerMessage=String(result?.error||'').replaceAll(kvToken,'[redacted]').slice(0,180);
+    console.error('Account storage rejected a request; HTTP status:',response.status,'provider message:',providerMessage||'(none)');
+    throw new Error('Persistent account storage rejected the request. Check the REST URL and read-write token.');
+  }
   return result.result;
 }
 const accountKey=email=>'carelens:account:'+createHash('sha256').update(email).digest('hex');
