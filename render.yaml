@@ -13,3 +13,5 @@ services:
         sync: false
       - key: KV_REST_API_TOKEN
         sync: false
+      - key: PREDICTION_STALE_MS
+        value: "10000"

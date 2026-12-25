@@ -169,6 +169,7 @@ header b{color:#292d33}
 .device-card{scroll-margin:22px}
 .device-card .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .device-card .actions{align-items:center}
+.device-identity{font:11px/1.5 monospace!important;overflow-wrap:anywhere;color:#4e6168!important;background:#f6f8f7;border-radius:8px;padding:9px;margin:10px 0!important}.device-identity.offline{color:#798488!important}.preview:fullscreen{width:100vw;height:100vh;aspect-ratio:auto;margin:0;border-radius:0;background:#101c23}.preview:fullscreen img{object-fit:contain}.preview:fullscreen .empty{background:#101c23}.preview-card:fullscreen{width:100vw;height:100vh;background:#101c23;padding:18px;display:flex;flex-direction:column}.preview-card:fullscreen .preview{flex:1;aspect-ratio:auto}.preview-card:fullscreen .card-head h2{color:white}.preview-card:fullscreen .controls{background:#fff}
 .switch-help{color:var(--muted);font-size:12px;margin:5px 0 0}
 .camera-switch-label{display:flex;align-items:center;gap:10px;color:#626b70;font-size:12px;font-weight:650}
 .camera-switch-label select{min-width:190px;border:1px solid #e3caca;border-radius:9px;background:#fff;color:#2c3034;padding:10px 34px 10px 12px;font:600 13px inherit}

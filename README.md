@@ -1,79 +1,87 @@
-# CareLens AI ICU Research Workspace
+# CareLens AI · ESP32 WebSocket integration
 
-JavaScript and Node.js dashboard for separate ESP32-S3-CAM modules. No simulated frames or predictions are generated.
+CareLens AI is a research dashboard. Face detection and all classifiers continue to run on the ESP32-S3-CAM. The Node.js server only receives JPEG frames and model outputs, routes commands, and displays data. This is not a clinically validated medical device.
 
-## Start
+## Local network setup
 
-Install Node.js 18 or newer. In this folder run
+Install Node.js 18 or newer and dependencies once, then run `npm start`. The server listens on all network interfaces at port 8080 by default. Open `http://<server-host>:8080/login` from a workstation on the same LAN. Local accounts and the device registry are stored under `.data`; set `CARELENS_DATA_DIR` to a durable, writable directory if the project folder is not durable. Local mode does not require internet access.
 
-    npm install
-    npm start
+For a stable device address, give the server computer a DHCP reservation and a local DNS name in the router (for example `carelens.hospital.lan`). Set `DEVICE_WS_HOST=carelens.hospital.lan:8080` so the dashboard displays that address. ESP32s should use the DNS name, not a changing DHCP address. The service does not create router DNS or an mDNS record itself.
 
-Open http://127.0.0.1:8080 . Choose Create account for the first local account, then sign in on subsequent visits. Passwords must contain at least 10 characters. Accounts are stored locally in .data using salted scrypt hashes. The prototype permits local registration and shares the workspace across accounts. It has no production access control.
+For encrypted local traffic, provide a trusted certificate and matching key, and expose the HTTPS port on the LAN:
 
-## Connect cameras
+```sh
+PORT=8443
+DEVICE_WS_HOST=carelens.hospital.lan:8443
+TLS_CERT_FILE=/path/to/carelens.crt
+TLS_KEY_FILE=/path/to/carelens.key
+DEVICE_AUTH_TOKEN=<shared-device-secret>
+npm start
+```
 
-1. Open Camera modules. Camera 1, Camera 2 and Camera 3 are shown as individual cards and quick tabs. Use Add camera to create additional assignments.
-2. No dashboard fields are needed. ESP32 modules connect automatically over Wi-Fi using their unique device IDs.
-3. Connect each module, then select it in ICU monitor and press Start.
-4. Stop, reconnect and check readiness independently for each module. The notification center records connection events, invalid packets, stale predictions, missing faces, eye closure, pain flags and displaced or absent masks.
-5. Select a module in Prediction logs to review timestamped outputs and export CSV.
+Use a certificate whose trust chain is installed on the ESP32. Self-signed or untrusted certificates are not suitable for secure use. The local endpoint becomes `wss://carelens.hospital.lan:8443/device`.
 
-The camera preview stays empty until a valid hardware packet arrives. Predictions are cleared on disconnect and stop. Stale predictions are marked after three seconds. Logs and camera assignments are held in memory until the server stops. Account records persist locally.
+## Render cloud deployment
 
-## V7 integration limitation
+The dashboard and WebSocket endpoint run in the same Render Node service. Render terminates TLS externally; the ESP32 endpoint is `wss://<render-host>/device?deviceId=<unique-id>` on port 443. Keep the existing Upstash `KV_REST_API_URL` and read-write `KV_REST_API_TOKEN` environment variables for durable accounts and camera registry. Render Free can sleep while idle and is not suitable for continuous monitoring.
 
-The V7 firmware and testing dashboard were not supplied. protocol.js implements a provisional packet format, which must be checked against the actual V7 reference before hardware use. Its layout is ASCII ICUP, little-endian uint32 JPEG length, JPEG bytes (zero bytes for prediction-only packets), little-endian uint32 FNV-1a checksum of the JPEG bytes (including the empty byte sequence), little-endian uint32 JSON length, and UTF-8 JSON.
+## Camera registration and assignments
 
-Expected JSON keys are frame_id, inference_id, prediction_age_ms, face, pain_score, pain, left_eye, right_eye, eyes, mask, person_moving (or motion_detected), camera_fps, inference_fps and latency. `pain` and `person_moving` may be null when unavailable. Combined `eyes` may be OPEN, CLOSED, MIXED or UNKNOWN; individual eyes may be OPEN, CLOSED or UNKNOWN. Scores are assumed to be 0–1 and latency milliseconds. Each new inference should have a new inference_id; repeat that ID with preview frames until the next inference. The server updates each JPEG frame but logs and evaluates alerts only once for each non-empty inference_id. A packet with JPEG length zero carries a prediction without changing the preview. prediction_age_ms is milliseconds since the inference was produced; the server uses it when determining prediction age. Verify field names, units, framing and checksum coverage with the hardware developer. Commands R, S and P are sent over WebSocket. P response decoding remains unimplemented until the reference is available. Connected means the WebSocket opened, and does not confirm device readiness. No firmware, models or thresholds are modified.
+Each module connects directly to `/device` using its permanent unique device ID. The ID is normalized to lowercase letters, digits, and hyphens and must be 6–40 characters after normalization. A new ID gets an available camera slot; a returning ID reuses its saved camera, name, bed assignment, and account owner. Registry updates persist to Upstash when configured, or to `.data/device-registry.json` locally. Streams and predictions remain in memory and are cleared when the server restarts.
 
-## Verification and safety
+The dashboard has no Connect requirement. Powering on a registered ESP32 and opening its WebSocket makes it appear online. The monitor still requires staff to press Start to send `R`. Staff can stop individual cameras, use Check P, edit camera name/bed, switch cameras, or open the selected preview full screen.
 
-Run npm test for checksum and packet parsing tests. This is a local research prototype, not a clinically validated medical monitoring device. Model scores do not establish clinical certainty. Do not use it for patient care or store identifiable patient data in this prototype. Production use requires appropriate authentication, authorization, security, audit retention and clinical validation.
+The server recognizes a returning device, but it cannot make a disconnected ESP32 reconnect on its own. Firmware should reconnect with exponential backoff, preserve the same device ID, and avoid opening several sockets at once. Server heartbeat pings run every 10 seconds; a peer that does not pong is terminated and marked offline.
 
-Design inspiration came from Awwwards, CSS Design Awards and Dribbble. The hospital illustration is original.
+## Endpoints and access
 
-## Camera assignments and sound
+| Purpose | Endpoint |
+|---|---|
+| Device WebSocket | `wss://<host>/device?deviceId=<unique-id>` in cloud; `ws://<local-host>:8080/device?deviceId=<unique-id>` on a plain local LAN |
+| Dashboard state | `GET /api/state` (signed-in session required; returns only cameras owned by that account) |
+| Camera JPEG | `GET /api/frame?id=<camera-id>&after=<frame-sequence>` (signed-in owner required) |
+| Start/stop/readiness | `POST /api/control` with `{ "id": "<camera-id>", "command": "R|S|P" }` (signed-in owner required) |
+| Assignment | `POST /api/assign` with `{ "id": "<camera-id>", "name": "Camera 1", "bed": "ICU-Bed-01" }` |
 
-Only connected modules appear in the ICU monitor. Camera modules contains the three offline setup slots and an Add camera control. Use Edit assignment with a non-identifying bed or study ID to keep different patients' camera streams separate.
+Browser camera and account APIs require a signed-in account. The first account that opens the workspace claims unowned initial camera slots; later accounts cannot view or control those assigned cameras. Accounts are not hospital identity management and do not provide clinical-grade roles or audit controls.
 
-Use Sound on in the header to enable browser audio. Open eyes, closed eyes, non-PROPER mask states and other active research warnings trigger audible cues. An open eye is a common normal state and may cause repeated beeps with this requested rule. The browser requires a click to enable sound. These cues are for research review only and are unsuitable for clinical alarms.
+For device authentication, set `DEVICE_AUTH_TOKEN` to a strong shared secret on the server. Each ESP32 must send `Authorization: Bearer <shared-device-secret>` during its WebSocket handshake. The server compares it in constant time. With the variable unset, connections are accepted by device ID only and are not authenticated. The existing firmware must support this header before enabling the setting; this server change does not update firmware. Never put credentials in the URL.
 
-Sign-in and registration are also available at /login and /signup.
+Render encrypts public traffic with WSS. Plain local `ws://` traffic is not encrypted. Use the TLS setup above and enable the shared device token before sending sensitive data. The currently deployed ESP32 firmware was not changed, so the secure-header mode is not active until the device and server are provisioned together.
 
-The three-second startup animation uses the teal shield, black medical cross and camera lens artwork from the supplied Presentation1 deck. On a plain white screen, the shield arrives first, the cross joins it and the lens moves to the foreground. The three marks settle into one centered logo before the sign-in page appears.
+## Device packet format
 
-## Wi-Fi camera transport
+Each WebSocket binary message contains one complete packet. Multiple packets can arrive together or split across transport frames; the parser handles both. The existing `ICUP` layout is preserved:
 
-Camera modules connect automatically over Wi-Fi. Put the dashboard computer and ESP32 modules on the same local network. Configure the Wi-Fi network credentials and dashboard WebSocket endpoint in each ESP32 firmware setup. Each module must identify itself with a unique chip ID in the deviceId query parameter. The dashboard assigns each arriving ID its own camera stream and remembers that mapping while the server runs. The endpoint is shown under Camera modules.
+| Offset | Field |
+|---|---|
+| 0–3 | ASCII `ICUP` |
+| 4–7 | JPEG byte count, unsigned 32-bit little-endian |
+| 8… | JPEG bytes; zero bytes for prediction-only packets |
+| after JPEG | FNV-1a checksum of JPEG bytes, unsigned 32-bit little-endian (offset 8 when JPEG length is zero) |
+| next 4 bytes | JSON byte count, unsigned 32-bit little-endian |
+| next | UTF-8 JSON object |
 
-The ESP32 firmware must join Wi-Fi, connect to ws://<dashboard-host>:8080/device?deviceId=<unique-chip-id>, and send the existing ICUP packets as WebSocket binary messages. R, S and P arrive as WebSocket text messages. V7 packet compatibility remains unverified because the firmware protocol reference was not supplied. No USB port or credentials are entered in the dashboard. The firmware must be configured with network credentials and endpoint in advance.
+FNV-1a uses offset basis `2166136261` and multiplier `16777619`, modulo 32 bits. The checksum covers only JPEG bytes. Empty-JPEG prediction packets use the FNV-1a empty value `2166136261`. JPEG packets update the preview independently; empty-JPEG packets update predictions without changing the preview. JSON size is limited to 65,536 bytes and JPEG size to 4,000,000 bytes.
 
-The endpoint uses unencrypted WebSocket on the local network. Use a trusted isolated research network. This prototype has no device authentication. Do not send patient data over an untrusted network.
+Supported JSON fields: `frame_id`, `inference_id`, `prediction_age_ms`, `face`, `pain`, `pain_score`, `left_eye`, `right_eye`, `eyes`, `mask`, `person_moving` (or legacy `motion_detected`), `camera_fps`, `inference_fps`, and `latency`. `pain` and `person_moving` can be `null`; `pain_score` is 0–1 or null; `eyes` is `OPEN`, `CLOSED`, `MIXED`, or `UNKNOWN`; individual eyes are `OPEN`, `CLOSED`, or `UNKNOWN`; mask is `PROPER`, `DISPLACED`, `ABSENT`, or `UNKNOWN`. Send a new `inference_id` only when a new inference is available. Repeated IDs do not create duplicate prediction history entries or repeat condition transitions.
 
+`PREDICTION_STALE_MS` controls stale status and defaults to `10000` (10 seconds). A camera is marked stale only while connected and monitoring. Camera FPS is preview throughput; inference FPS is reported by the ESP32 and is displayed independently.
 
-## Audible notifications
+## Commands and readiness
 
-The dashboard uses the browser Web Audio API to play a repeating alert for person_moving=true (or motion_detected=true) and mask=DISPLACED or ABSENT. Click Alarm muted to enable it. Click Alarm on to silence it. It stops when the active camera condition clears. Browser audio must be enabled by a user click.
+The server sends `R`, `S`, and `P` as WebSocket **text frames**, unchanged from the command letters:
 
-## Email sign-in and password recovery
+* `R` — start monitoring and accept/display prediction updates.
+* `S` — stop monitoring and clear the current prediction.
+* `P` — request a readiness response; the server marks readiness as checking.
 
-Accounts use an email address and password. Sign-up also asks for a name. Forgot password emails a six-digit OTP that expires after five minutes. A code is limited to five attempts and recovery requests have a one-minute cooldown.
+For readiness handling, the ESP32 should answer `READY` or `PONG` when ready, `NOT_READY` when not ready, or JSON such as `{ "type": "ready", "ready": true }`. The dashboard shows readiness separately from the WebSocket being connected. The firmware must implement a response for the dashboard to confirm readiness; otherwise it remains unknown/checking. This does not alter the binary packet layout.
 
-To send recovery emails through Gmail, configure Gmail SMTP using a Google App Password for a Gmail account with 2-Step Verification. Set these environment variables on the trusted computer running Node, then start the app:
+## Verification
 
-    export GMAIL_USER='your-gmail-address@gmail.com'
-    export GMAIL_APP_PASSWORD='your-16-character-app-password'
-    npm start
+`npm test` checks the existing FNV and parser cases. `npm run loadtest` starts an isolated local server and verifies ten simultaneous WebSocket devices, JPEG preview frames, prediction-only packets, R command delivery, readiness responses, stable-ID reconnect without duplicates, and bed assignment persistence across restart. It uses temporary test data and deletes it after the run.
 
-The app password is a Gmail SMTP credential, separate from the user's account password. Do not put it into browser fields, source control, or the project ZIP. If these variables are missing, OTP email delivery is unavailable and the interface reports the setup requirement.
+## Hardware and clinical boundary
 
-## Vercel account storage
-
-Vercel's deployed function filesystem is read-only and temporary. For deployed signup, login sessions and recovery codes, connect a writable Upstash Redis store through the Vercel Marketplace and add its REST URL and write token as project environment variables named `KV_REST_API_URL` and `KV_REST_API_TOKEN` (the `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` names are also accepted). Redeploy after adding them. Without these variables, deployed account requests return a setup message instead of trying to create `/var/task/.data`. Local development without Vercel continues to use `.data/users.json`.
-
-## Render deployment
-
-The included `render.yaml` creates one Node web service for the dashboard and WebSocket endpoint. Render provides the service port through `PORT`; the Node server reads it automatically. Add `KV_REST_API_URL` and `KV_REST_API_TOKEN` from an Upstash Redis database when Render prompts for the environment values. Without persistent Redis credentials, signup and login deliberately report a storage setup error instead of writing to an ephemeral deployment filesystem.
-
-The Blueprint uses Render's free plan to avoid starting a paid service without a budget approval. Free services can spin down when idle, so this plan is for a demo and is not suitable for continuous camera monitoring. A continuously available service requires choosing a paid plan in Render.
+The repository does not contain the V7 firmware/testing dashboard reference, so packet-layout compatibility with that exact reference remains unverified. Do not alter the deployed models or classification thresholds through this software. Device authentication and trusted TLS require coordinated firmware configuration, and this prototype lacks hospital identity management, production audit controls, formal safety validation, and clinical validation. Do not use it for patient care or transmit identifiable patient information until those items are addressed.

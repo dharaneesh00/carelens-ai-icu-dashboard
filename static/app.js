@@ -128,8 +128,8 @@ function renderMonitor() {
   text('cameraTitle',c.name+(c.study?' · '+c.study:''));text('cameraStatus',c.connected?(c.running?'Monitoring':'Connected'):'Disconnected');
   $('cameraStatus').classList.toggle('on',c.connected);
   $('start').disabled=!c.connected||c.running;$('stop').disabled=!c.connected||!c.running;
-  $('reconnect').disabled=!c.connected;
-  const p=c.prediction, stale=!!p && c.now-p.timestamp>3;
+  $('reconnect').disabled=false;
+  const p=c.prediction, stale=!!p && c.now-p.timestamp>(data.staleTimeoutMs||10000)/1000;
   const usable=c.connected&&c.running&&p&&!stale&&p.face===true;
   text('fresh',!c.running?'Inactive':stale?'Stale':p?'Current':'Waiting');
   text('face',!c.running?'—':stale?'Stale':p?.face===true?'Detected':p?.face===false?'Missing':'—');
@@ -151,8 +151,11 @@ async function act(command,id=selected) {
 $('start').onclick=()=>act('R');$('stop').onclick=()=>act('S');
 $('reconnect').onclick=async()=>{
   const c=camera();if(!c)return;
-  try{const r=await api('connect',{id:c.id});await poll();toast('Wi-Fi pairing refreshed.');}
-  catch(e){toast(e.message);await poll();}
+  await poll();toast(c.connected?'Connection status refreshed.':'Waiting for ESP32 to reconnect.');
+};
+$('fullscreen').onclick=async()=>{
+  try {if(document.fullscreenElement) await document.exitFullscreen(); else await document.querySelector('.preview-card').requestFullscreen();}
+  catch {toast('Full-screen view is unavailable in this browser.');}
 };
 let editing=null;
 function moduleDialog(c=null) {
@@ -199,29 +202,33 @@ function renderDevices() {
       card=element('article','card device-card');card.dataset.id=c.id;
       const head=element('div','card-head');head.append(element('h2','',c.name),element('span','badge',''));card.append(head);
       
+      const identity=element('p','device-identity');
       const actions=element('div','actions');
-      const connect=element('button','primary','Connect'), disconnect=element('button','outline','Disconnect'), ping=element('button','outline','Check P');
-      connect.type=disconnect.type=ping.type='button';
-      connect.onclick=async()=>{try{await api('connect',{id:c.id});await poll();toast('Waiting for '+c.name+' over Wi-Fi.');}catch(e){toast(e.message);}};
-      disconnect.onclick=async()=>{try{await api('disconnect',{id:c.id});await poll();}catch(e){toast(e.message);}};
-      ping.onclick=()=>act('P',c.id);
+      const start=element('button','primary','▶ Start'), stop=element('button','outline','■ Stop'), ping=element('button','outline','Check P');
+      start.type=stop.type=ping.type='button';
+      start.onclick=()=>act('R',c.id);stop.onclick=()=>act('S',c.id);ping.onclick=()=>act('P',c.id);
       const edit=element('button','outline','Edit assignment');
       edit.type='button';
       edit.onclick=()=>moduleDialog(data.cameras.find(x=>x.id===c.id)||c);
-      actions.append(connect,disconnect,ping,edit);card.append(actions);
-      const err=element('p');card.append(err);root.append(card);
+      actions.append(start,stop,ping,edit);card.append(identity,actions);root.append(card);
     }
     const badge=card.querySelector('.badge');
-    if(badge){badge.textContent=c.connected?'Connected':'Waiting for Wi-Fi';badge.classList.toggle('on',c.connected);}
+    if(badge){badge.textContent=c.connected?(c.health==='degraded'?'Connection degraded':'Connected'):'Waiting for Wi-Fi';badge.classList.toggle('on',c.connected&&c.health!=='degraded');}
     const actions=card.querySelector('.actions');
     if(actions){
       const buttons=actions.querySelectorAll('button');
-      if(buttons[0])buttons[0].hidden=c.connected;
-      if(buttons[1])buttons[1].hidden=!c.connected;
-      if(buttons[2])buttons[2].hidden=!c.connected;
+      if(buttons[0])buttons[0].disabled=!c.connected||c.running;
+      if(buttons[1])buttons[1].disabled=!c.connected||!c.running;
+      if(buttons[2])buttons[2].disabled=!c.connected;
       if(buttons[3])buttons[3].textContent='Edit assignment';
     }
-    const errorNode=card.querySelector('p');
+    const identity=card.querySelector('.device-identity');
+    if(identity){identity.textContent='Bed: '+(c.bed||'Unassigned')+' · Device ID: '+(c.deviceIdentity||'Waiting for device');identity.classList.toggle('offline',!c.connected);}
+    if(badge&&c.connected&&c.ready==='ready')badge.textContent=c.running?'Monitoring · ready':'Connected · ready';
+    else if(badge&&c.connected&&c.ready==='not-ready')badge.textContent='Connected · not ready';
+    const err=card.querySelector('.device-error');
+    if(!err){const p=element('p','device-error');card.append(p);}
+    const errorNode=card.querySelector('.device-error');
     if(errorNode){errorNode.textContent=c.error||'';errorNode.hidden=!c.error;}
   }
 }
@@ -233,7 +240,7 @@ function renderEvents() {
     item.append(element('b','',ev.name+' · '+ev.kind),element('p','',ev.message),element('small','',new Date(ev.timestamp*1000).toLocaleString()));
     root.append(item);
   }
-  const warnings=data.events.filter(e=>e.severity==='warning').length;
+    const warnings=data.events.filter(e=>e.severity==='warning').length;
   text('bellCount',warnings||'');text('navCount',warnings||'');
   if(seenEvents!==null) {
     const newest=data.events.find(e=>e.severity==='warning'&&!seenEvents.has(e.id));
@@ -260,7 +267,9 @@ async function poll() {
   if(!user||pollBusy)return;
   pollBusy=true;
   try {
-    data=await api('state');renderMonitor();renderEvents();
+    data=await api('state');
+    if($('wifiEndpoint')&&data.deviceEndpoint) text('wifiEndpoint','ESP32 endpoint: '+data.deviceEndpoint+'?deviceId=<unique-chip-id> · stale timeout '+Math.round((data.staleTimeoutMs||10000)/1000)+'s · device authentication '+(data.deviceAuthenticationEnabled?'enabled':'not configured'));
+    renderMonitor();renderEvents();
     if(page==='devices')renderDevices();
     if(page==='logs')renderLogs();
   } catch(e) {
