@@ -14,7 +14,7 @@ services:
       - key: KV_REST_API_TOKEN
         sync: false
       - key: PREDICTION_STALE_MS
-        value: "10000"
+        value: "15000"
       - key: MAX_DEVICE_CONNECTIONS
         value: "10"
       - key: DEVICE_AUTH_TOKEN

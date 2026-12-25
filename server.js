@@ -16,7 +16,7 @@ const root = path.join(base,'static'), dataDir = process.env.CARELENS_DATA_DIR||
 const usersFile = path.join(dataDir,'users.json');
 const registryFile = path.join(dataDir,'device-registry.json');
 const registryKey='carelens:device-registry';
-const staleTimeoutMs=Math.max(1000,Number(process.env.PREDICTION_STALE_MS)||10000);
+const staleTimeoutMs=Math.max(1000,Number(process.env.PREDICTION_STALE_MS)||15000);
 let users = {};
 try { users=JSON.parse(await readFile(usersFile,'utf8')); } catch(e) { if(e.code!=='ENOENT') throw e; }
 const sessions = new Map(), cameras = new Map(), events = [], otpChallenges = new Map();
@@ -107,12 +107,12 @@ function publicCamera(c) {
   return {id:c.id,name:c.name,study:c.study,bed:c.bed||c.study,deviceIdentity:c.deviceIdentity,transport:'wifi',connected:c.connected,health,ready:c.ready,running:c.running,error:c.error,
     activeConditions:Object.values(c.conditions).filter(Boolean).length,activeAlarmConditions:(Number(!!c.conditions.movement)+Number(!!c.conditions['mask-alarm'])),
     activeAlerts:events.filter(e=>e.camera===c.id && c.conditions[e.kind]).filter((e,i,a)=>a.findIndex(x=>x.kind===e.kind)===i).map(e=>e.message),prediction,frame_id:c.deviceFrameId??c.frameId,frame_seq:c.frameId,camera_fps:c.camera_fps,inference_fps:c.inference_fps,
-    latency:c.latency,history:c.history.slice(-120),now:now()};
+    latency:c.latency,frame_age_ms:c.frameReceivedAt?Math.max(0,Math.floor((now()-c.frameReceivedAt)*1000)):null,history:c.history.slice(-120),now:now()};
 }
 function addCamera(name,record={}) {
   const id=String(record.id||nextId++); nextId=Math.max(nextId,Number(id)+1||nextId);
   const c={id,name:name||record.name||'Camera '+id,study:record.study||record.bed||'',bed:record.bed||record.study||'',deviceIdentity:record.deviceIdentity||'',owner:record.owner||'',connected:false,ready:'unknown',running:false,error:'',prediction:null,
-    frame:null,frameId:0,deviceFrameId:null,lastInferenceId:null,readyCheckId:0,camera_fps:0,inference_fps:0,latency:0,history:[],conditions:{},device:null,transport:'wifi',generation:0,lastPongAt:0,lastMessageAt:0,isAlive:false};
+    frame:null,frameId:0,frameReceivedAt:0,deviceFrameId:null,lastInferenceId:null,readyCheckId:0,camera_fps:0,inference_fps:0,latency:0,history:[],conditions:{},device:null,transport:'wifi',generation:0,lastPongAt:0,lastMessageAt:0,isAlive:false};
   cameras.set(id,c); return c;
 }
 function registrySnapshot() {
@@ -142,7 +142,7 @@ async function loadRegistry() {
 await loadRegistry();
 function accept(c,jpeg,p) {
   if(jpeg) {
-    c.frame=jpeg;c.frameId++;
+    c.frame=jpeg;c.frameId++;c.frameReceivedAt=now();
     if(Number.isSafeInteger(p.frame_id)&&p.frame_id>=0) c.deviceFrameId=p.frame_id;
   }
   for(const k of ['camera_fps','inference_fps','latency']) if(Object.hasOwn(p,k))

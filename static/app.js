@@ -117,7 +117,7 @@ function renderMonitor() {
   const c=camera();
   renderTabs();
   show('noDevices',!c);show('monitorGrid',!!c);show('telemetry',!!c);
-  if(!c){resetFrame();show('inlineAlert',false);}
+  if(!c){show('inlineAlert',false);}
   const connected=available.length;
   const active=data.cameras.filter(x=>x.running).length;
   text('connectedCount',connected+' / '+data.cameras.length);text('runningCount',active);
@@ -129,9 +129,9 @@ function renderMonitor() {
   $('cameraStatus').classList.toggle('on',c.connected);
   $('start').disabled=!c.connected||c.running;$('stop').disabled=!c.connected||!c.running;
   $('reconnect').disabled=false;
-  const p=c.prediction, stale=!!p && c.now-p.timestamp>(data.staleTimeoutMs||10000)/1000;
+  const p=c.prediction, stale=!!p && c.now-p.timestamp>(data.staleTimeoutMs||15000)/1000;
   const usable=c.connected&&c.running&&p&&!stale&&p.face===true;
-  text('fresh',!c.running?'Inactive':stale?'Stale':p?'Current':'Waiting');
+  text('fresh','Inference · '+(!c.running?'Inactive':stale?'Stale':p?'Current':'Waiting'));
   text('face',!c.running?'—':stale?'Stale':p?.face===true?'Detected':p?.face===false?'Missing':'—');
   text('pain',usable?(p.pain===true?'Flagged':p.pain===false?'Unflagged':'Unknown'):'—');
   text('score',usable&&typeof p.pain_score==='number'?p.pain_score.toFixed(3):'—');
@@ -140,7 +140,9 @@ function renderMonitor() {
   text('mask',usable?p.mask:'UNKNOWN');
   const live=c.connected&&c.running&&!stale&&!!p;
   text('fps',live?c.camera_fps:'—');text('aiFps',live?c.inference_fps:'—');text('latency',live?c.latency+' ms':'—');
-  if(!c.connected) resetFrame();
+  const frameFresh=c.frame_age_ms!==null&&c.frame_age_ms<=(data.staleTimeoutMs||15000);
+  if(frameURL) text('previewLabel',frameFresh?'FRESH FRAME':'LAST FRAME · STALE');
+  else text('previewLabel','NO SIGNAL');
   const message=c.error||(c.activeAlerts||[]).join(' · ')||(stale?'Prediction stream is stale.':p?.face===false&&c.running?'Face missing. Predictions are unavailable.':'');
   text('inlineAlert',message);show('inlineAlert',!!message);
 }
@@ -268,12 +270,12 @@ async function poll() {
   pollBusy=true;
   try {
     data=await api('state');
-    if($('wifiEndpoint')&&data.deviceEndpoint) text('wifiEndpoint','ESP32 endpoint: '+data.deviceEndpoint+'?deviceId=<unique-chip-id> · connections '+(data.activeDeviceConnections||0)+'/'+(data.maxDeviceConnections||10)+' · stale timeout '+Math.round((data.staleTimeoutMs||10000)/1000)+'s · device authentication '+(data.deviceAuthenticationEnabled?'enabled':'not configured'));
+    if($('wifiEndpoint')&&data.deviceEndpoint) text('wifiEndpoint','ESP32 endpoint: '+data.deviceEndpoint+'?deviceId=<unique-chip-id> · connections '+(data.activeDeviceConnections||0)+'/'+(data.maxDeviceConnections||10)+' · stale timeout '+Math.round((data.staleTimeoutMs||15000)/1000)+'s · device authentication '+(data.deviceAuthenticationEnabled?'enabled':'not configured'));
     renderMonitor();renderEvents();
     if(page==='devices')renderDevices();
     if(page==='logs')renderLogs();
   } catch(e) {
-    resetFrame();text('inlineAlert','Workspace connection unavailable.');show('inlineAlert');
+    text('inlineAlert','Workspace connection unavailable.');show('inlineAlert');
     if(e.message==='Sign in required')leave();
   } finally{pollBusy=false;}
 }
@@ -284,13 +286,19 @@ async function updateFrame() {
   if(frameCamera!==id){resetFrame();frameCamera=id;}
   try {
     const r=await fetch('/api/frame?id='+encodeURIComponent(id)+'&after='+frameId,{cache:'no-store'});
+    // 204 means no newer frame yet. Keep the last decoded JPEG visible.
     if(r.status!==200)return;
     const blob=await r.blob();
-    if(selected!==id||!user||!camera()?.connected)return;
-    const url=URL.createObjectURL(blob), old=frameURL;frameURL=url;
-    $('frame').src=url;show('frame');show('empty',false);
+    if(!blob.size)return;
+    // Decode off-screen first so a bad or partial JPEG never replaces the visible frame.
+    const candidate=URL.createObjectURL(blob), probe=new Image();
+    probe.src=candidate;
+    try { await probe.decode(); } catch { URL.revokeObjectURL(candidate); return; }
+    if(selected!==id||!user||!camera()?.connected){URL.revokeObjectURL(candidate);return;}
+    const old=frameURL;frameURL=candidate;
+    const image=$('frame');image.src=candidate;show('frame');show('empty',false);
     frameId=Number(r.headers.get('X-Frame-ID'));text('previewLabel','LIVE WI-FI');
-    if(old)URL.revokeObjectURL(old);
+    if(old) setTimeout(()=>URL.revokeObjectURL(old),1000);
   }catch{}finally{busy=false;}
 }
 function clock(){text('clock',new Date().toLocaleTimeString([], {hour12:false}));}
