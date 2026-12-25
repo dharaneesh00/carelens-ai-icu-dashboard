@@ -4,7 +4,7 @@ CareLens AI is a research dashboard. Face detection and all classifiers continue
 
 ## Local network setup
 
-Install Node.js 18 or newer and dependencies once, then run `npm start`. The server listens on all network interfaces at port 8080 by default. Open `http://<server-host>:8080/login` from a workstation on the same LAN. Local accounts and the device registry are stored under `.data`; set `CARELENS_DATA_DIR` to a durable, writable directory if the project folder is not durable. Local mode does not require internet access, including when `NODE_ENV=production`.
+Install Node.js 20 or newer and dependencies once, then run `npm start`. The server listens on all network interfaces at port 8080 by default. Open `http://<server-host>:8080/login` from a workstation on the same LAN. Local accounts and the device registry are stored under `.data`; set `CARELENS_DATA_DIR` to a durable, writable directory if the project folder is not durable. Local mode does not require internet access, including when `NODE_ENV=production`.
 
 For a stable device address, give the server computer a DHCP reservation and a local DNS name in the router (for example `carelens.hospital.lan`). Set `DEVICE_WS_HOST=carelens.hospital.lan:8080` so the dashboard displays that address. ESP32s should use the DNS name, not a changing DHCP address. The service does not create router DNS or an mDNS record itself.
 
