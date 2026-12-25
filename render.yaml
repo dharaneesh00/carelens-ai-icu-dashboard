@@ -5,7 +5,7 @@ services:
     plan: free
     buildCommand: npm ci
     startCommand: npm start
-    healthCheckPath: /login
+    healthCheckPath: /healthz
     envVars:
       - key: NODE_ENV
         value: production
@@ -15,3 +15,9 @@ services:
         sync: false
       - key: PREDICTION_STALE_MS
         value: "10000"
+      - key: MAX_DEVICE_CONNECTIONS
+        value: "10"
+      - key: DEVICE_AUTH_TOKEN
+        sync: false
+      - key: REQUIRE_DEVICE_AUTH
+        value: "false"

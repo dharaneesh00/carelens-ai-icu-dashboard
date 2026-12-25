@@ -24,12 +24,17 @@ const kvUrl=process.env.KV_REST_API_URL||process.env.UPSTASH_REDIS_REST_URL||'';
 const kvToken=process.env.KV_REST_API_TOKEN||process.env.UPSTASH_REDIS_REST_TOKEN||'';
 const hasKV=!!(kvUrl&&kvToken);
 const deviceAuthToken=process.env.DEVICE_AUTH_TOKEN||'';
-let nextId=1, registration = Promise.resolve(), registryWrite=Promise.resolve();
+const requireDeviceAuth=String(process.env.REQUIRE_DEVICE_AUTH||'false').toLowerCase()==='true';
+const maxDeviceConnections=Math.max(1,Math.min(128,Number(process.env.MAX_DEVICE_CONNECTIONS)||10));
+let nextId=1, registration = Promise.resolve(), registryWrite=Promise.resolve(), stopping=false;
 const now = () => Date.now()/1000;
 function requireAccountStorage() {
-  if((process.env.VERCEL||process.env.NODE_ENV==='production')&&!hasKV) throw new Error('Account storage is not configured. Add KV_REST_API_URL and KV_REST_API_TOKEN in the deployment environment, then redeploy.');
+  if((process.env.RENDER==='true'||process.env.VERCEL)&&!hasKV) throw new Error('Account storage is not configured. Add KV_REST_API_URL and KV_REST_API_TOKEN in the deployment environment, then redeploy.');
   if((kvUrl&&!kvToken)||(!kvUrl&&kvToken)) throw new Error('Both KV_REST_API_URL and KV_REST_API_TOKEN are required.');
 }
+if((kvUrl&&!kvToken)||(!kvUrl&&kvToken)) throw new Error('Both KV_REST_API_URL and KV_REST_API_TOKEN are required.');
+if((process.env.RENDER==='true'||process.env.VERCEL)&&!hasKV) throw new Error('Cloud deployments require persistent account storage. Add KV_REST_API_URL and KV_REST_API_TOKEN before deploying.');
+if(requireDeviceAuth&&!deviceAuthToken) throw new Error('REQUIRE_DEVICE_AUTH is true but DEVICE_AUTH_TOKEN is empty.');
 async function kv(command,...args) {
   let response;
   try {
@@ -107,7 +112,7 @@ function publicCamera(c) {
 function addCamera(name,record={}) {
   const id=String(record.id||nextId++); nextId=Math.max(nextId,Number(id)+1||nextId);
   const c={id,name:name||record.name||'Camera '+id,study:record.study||record.bed||'',bed:record.bed||record.study||'',deviceIdentity:record.deviceIdentity||'',owner:record.owner||'',connected:false,ready:'unknown',running:false,error:'',prediction:null,
-    frame:null,frameId:0,deviceFrameId:null,lastInferenceId:null,camera_fps:0,inference_fps:0,latency:0,history:[],conditions:{},device:null,transport:'wifi',generation:0,lastPongAt:0,lastMessageAt:0,isAlive:false};
+    frame:null,frameId:0,deviceFrameId:null,lastInferenceId:null,readyCheckId:0,camera_fps:0,inference_fps:0,latency:0,history:[],conditions:{},device:null,transport:'wifi',generation:0,lastPongAt:0,lastMessageAt:0,isAlive:false};
   cameras.set(id,c); return c;
 }
 function registrySnapshot() {
@@ -118,7 +123,7 @@ function persistRegistry() {
   registryWrite=registryWrite.catch(()=>{}).then(async()=>{
     if(hasKV) await kv('SET',registryKey,snapshot);
     else {await mkdir(dataDir,{recursive:true,mode:0o700});await writeFile(registryFile+'.tmp',snapshot,{mode:0o600});await rename(registryFile+'.tmp',registryFile);}
-  }).catch(e=>console.error('Device registry persistence failed:',e?.message||'storage error'));
+  }).catch(e=>{console.error('Device registry persistence failed:',e?.message||'storage error');throw e;});
   return registryWrite;
 }
 async function loadRegistry() {
@@ -140,7 +145,7 @@ function accept(c,jpeg,p) {
     c.frame=jpeg;c.frameId++;
     if(Number.isSafeInteger(p.frame_id)&&p.frame_id>=0) c.deviceFrameId=p.frame_id;
   }
-  for(const k of ['camera_fps','inference_fps','latency'])
+  for(const k of ['camera_fps','inference_fps','latency']) if(Object.hasOwn(p,k))
     c[k]=typeof p[k]==='number' && Number.isFinite(p[k]) && p[k]>=0 ? p[k] : 0;
   c.error=''; transition(c,'packet',false);
   if(!c.running) return;
@@ -196,7 +201,8 @@ async function command(c,cmd) {
   if(cmd==='P') {
     c.ready='checking';
     const device=c.device;
-    const timeout=setTimeout(()=>{if(c.device===device&&c.ready==='checking'){c.ready='unknown';event(c,'readiness','ESP32 did not answer the readiness check.');}},5000);
+    const checkId=++c.readyCheckId;
+    const timeout=setTimeout(()=>{if(c.device===device&&c.readyCheckId===checkId&&c.ready==='checking'){c.ready='unknown';event(c,'readiness','ESP32 did not answer the readiness check.');}},5000);
     timeout.unref();
   }
   event(c,'command',({R:'Start',S:'Stop',P:'Readiness check'})[cmd]+' command sent.','info');
@@ -287,6 +293,7 @@ const files={'/login':['index.html','text/html; charset=utf-8'],'/signup':['inde
 const handleRequest=async(req,res)=>{
   try {
     const url=new URL(req.url,'http://127.0.0.1'), route=url.pathname;
+    if(req.method==='GET' && route==='/healthz') return send(res,{ok:!stopping,service:'carelens-ai',storage:hasKV?'upstash':'local-file',activeDeviceConnections:deviceSockets.clients.size,maxDeviceConnections,deviceAuthenticationEnabled:!!deviceAuthToken,staleTimeoutMs},stopping?503:200);
     if(req.method==='GET' && files[route]) {
       const [file,type]=files[route]; return send(res,await readFile(path.join(root,file)),200,type);
     }
@@ -322,7 +329,7 @@ const handleRequest=async(req,res)=>{
       const scheme=String(req.headers['x-forwarded-proto']||'').split(',')[0].trim()==='https'||!!req.socket.encrypted?'wss':'ws';
       const host=process.env.DEVICE_WS_HOST||String(req.headers['x-forwarded-host']||req.headers.host||'127.0.0.1:8080').split(',')[0].trim();
       const deviceEndpoint=process.env.DEVICE_WS_URL||scheme+'://'+host+'/device';
-      return send(res,{lanHosts:Object.values(os.networkInterfaces()).flat().filter(n=>n?.family==='IPv4'&&!n.internal).map(n=>n.address),deviceEndpoint,deviceAuthenticationEnabled:!!deviceAuthToken,staleTimeoutMs,cameras:[...cameras.values()].filter(ownsCamera).map(publicCamera),events:events.filter(e=>ownsCamera(cameras.get(String(e.camera)))).slice(0,200),user});
+      return send(res,{lanHosts:Object.values(os.networkInterfaces()).flat().filter(n=>n?.family==='IPv4'&&!n.internal).map(n=>n.address),deviceEndpoint,deviceAuthenticationEnabled:!!deviceAuthToken,deviceAuthenticationRequired:requireDeviceAuth,activeDeviceConnections:deviceSockets.clients.size,maxDeviceConnections,staleTimeoutMs,cameras:[...cameras.values()].filter(ownsCamera).map(publicCamera),events:events.filter(e=>ownsCamera(cameras.get(String(e.camera)))).slice(0,200),user});
     }
     if(req.method==='GET' && route==='/api/frame') {
       const c=cameras.get(url.searchParams.get('id'));
@@ -369,24 +376,28 @@ const server=tlsCertFile
   ?https.createServer({cert:await readFile(tlsCertFile),key:await readFile(tlsKeyFile)},handleRequest)
   :http.createServer(handleRequest);
 const deviceSockets=new WebSocketServer({noServer:true,maxPayload:4_300_000,perMessageDeflate:false});
-server.on('upgrade',(req,socket,head)=>{
+server.on('upgrade',async(req,socket,head)=>{
+  if(stopping){socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');socket.destroy();return;}
   const u=new URL(req.url,'http://localhost');
   if(u.pathname!=='/device'){socket.destroy();return;}
-  const identity=(u.searchParams.get('deviceId')||'').toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,40);
-  if(identity.length<6) {socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');socket.destroy();return;}
+  const suppliedId=u.searchParams.get('deviceId')||'';
+  if(!/^[a-z0-9-]{6,40}$/i.test(suppliedId)) {socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');socket.destroy();return;}
+  const identity=suppliedId.toLowerCase();
   if(deviceAuthToken) {
     const supplied=String(req.headers.authorization||'').replace(/^Bearer\s+/i,'');
     const expected=Buffer.from(deviceAuthToken),actual=Buffer.from(supplied);
     if(actual.length!==expected.length||!timingSafeEqual(actual,expected)) {socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');socket.destroy();return;}
   }
   let c=[...cameras.values()].find(x=>x.deviceIdentity===identity);
+  if(!c&&deviceSockets.clients.size>=maxDeviceConnections) {socket.write('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n');socket.destroy();return;}
   if(!c) {
     c=[...cameras.values()].find(x=>!x.deviceIdentity&&!x.connected);
     if(!c)c=addCamera(undefined,{owner:[...cameras.values()].find(item=>item.owner)?.owner||''});
     c.deviceIdentity=identity;
     c.name='Camera '+c.id;
-    persistRegistry();
+    try {await persistRegistry();} catch {socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');socket.destroy();return;}
   }
+  if(socket.destroyed)return;
   deviceSockets.handleUpgrade(req,socket,head,ws=>deviceSockets.emit('connection',ws,req,c));
 });
 deviceSockets.on('connection',(ws,req,c)=>{
@@ -398,9 +409,9 @@ deviceSockets.on('connection',(ws,req,c)=>{
     c.lastMessageAt=Date.now();
     if(isBinary){parser.push(Buffer.from(msg));return;}
     const value=Buffer.from(msg).toString('utf8').trim();
-    if(value==='READY'||value==='PONG') {c.ready='ready';event(c,'readiness','ESP32 reports ready.','info');return;}
-    if(value==='NOT_READY') {c.ready='not-ready';event(c,'readiness','ESP32 reports not ready.');return;}
-    try {const response=JSON.parse(value);if(response?.type==='ready'&&typeof response.ready==='boolean') {c.ready=response.ready?'ready':'not-ready';event(c,'readiness',response.ready?'ESP32 reports ready.':'ESP32 reports not ready.',response.ready?'info':'warning');}} catch {}
+    if(value==='READY'||value==='PONG') {c.ready='ready';c.readyCheckId++;event(c,'readiness','ESP32 reports ready.','info');return;}
+    if(value==='NOT_READY') {c.ready='not-ready';c.readyCheckId++;event(c,'readiness','ESP32 reports not ready.');return;}
+    try {const response=JSON.parse(value);if(typeof response?.ready==='boolean') {c.ready=response.ready?'ready':'not-ready';c.readyCheckId++;event(c,'readiness',response.ready?'ESP32 reports ready.':'ESP32 reports not ready.',response.ready?'info':'warning');}} catch {}
   });
   ws.on('close',()=>{if(c.device===ws){c.device=null;c.connected=false;c.ready='unknown';c.running=false;c.frame=null;c.prediction=null;c.error='ESP32 Wi-Fi connection lost';event(c,'connection',c.error);}});
   ws.on('error',()=>{c.error='ESP32 Wi-Fi connection error';});
@@ -415,4 +426,17 @@ const heartbeat=setInterval(()=>{
 },10000);
 heartbeat.unref();
 if(!deviceAuthToken) console.warn('DEVICE_AUTH_TOKEN is not configured; ESP32 connections are not authenticated. Do not use this mode for real patient data.');
+function gracefulShutdown(signal) {
+  if(stopping)return;
+  stopping=true;
+  console.log('CareLens AI shutting down after '+signal+'.');
+  clearInterval(heartbeat);
+  for(const ws of deviceSockets.clients) if(ws.readyState===1) {
+    try {ws.close(1012,'Service restart');} catch {ws.terminate();}
+  }
+  const forceExit=setTimeout(()=>process.exit(0),10000);forceExit.unref();
+  server.close(()=>{clearTimeout(forceExit);process.exit(0);});
+}
+process.once('SIGTERM',()=>gracefulShutdown('SIGTERM'));
+process.once('SIGINT',()=>gracefulShutdown('SIGINT'));
 server.listen(Number(process.env.PORT||8080),'0.0.0.0',()=>console.log('CareLens AI: http://127.0.0.1:'+server.address().port));

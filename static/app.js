@@ -268,7 +268,7 @@ async function poll() {
   pollBusy=true;
   try {
     data=await api('state');
-    if($('wifiEndpoint')&&data.deviceEndpoint) text('wifiEndpoint','ESP32 endpoint: '+data.deviceEndpoint+'?deviceId=<unique-chip-id> · stale timeout '+Math.round((data.staleTimeoutMs||10000)/1000)+'s · device authentication '+(data.deviceAuthenticationEnabled?'enabled':'not configured'));
+    if($('wifiEndpoint')&&data.deviceEndpoint) text('wifiEndpoint','ESP32 endpoint: '+data.deviceEndpoint+'?deviceId=<unique-chip-id> · connections '+(data.activeDeviceConnections||0)+'/'+(data.maxDeviceConnections||10)+' · stale timeout '+Math.round((data.staleTimeoutMs||10000)/1000)+'s · device authentication '+(data.deviceAuthenticationEnabled?'enabled':'not configured'));
     renderMonitor();renderEvents();
     if(page==='devices')renderDevices();
     if(page==='logs')renderLogs();

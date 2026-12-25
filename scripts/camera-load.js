@@ -14,7 +14,8 @@ let child, sockets=[];
 function port() {return new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',reject);s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});}
 async function start() {
   const p=await port();
-  child=spawn(process.execPath,['server.js'],{cwd:root,env:{...process.env,PORT:String(p),CARELENS_DATA_DIR:dataDir,NODE_ENV:'development'},stdio:'ignore'});
+  const env={...process.env,PORT:String(p),CARELENS_DATA_DIR:dataDir,NODE_ENV:'production'};delete env.RENDER;delete env.VERCEL;
+  child=spawn(process.execPath,['server.js'],{cwd:root,env,stdio:'ignore'});
   const base='http://127.0.0.1:'+p;
   for(let i=0;i<100;i++) {
     if(child.exitCode!==null) throw new Error('Server exited before startup.');
@@ -24,6 +25,7 @@ async function start() {
   throw new Error('Server did not start.');
 }
 function openSocket(p,id) {return new Promise((resolve,reject)=>{const ws=new WebSocket(`ws://127.0.0.1:${p}/device?deviceId=${id}`);ws.once('open',()=>resolve(ws));ws.once('error',reject);});}
+function expectCapacityResponse(p,id,statusCode) {return new Promise((resolve,reject)=>{const ws=new WebSocket(`ws://127.0.0.1:${p}/device?deviceId=${id}`);ws.once('unexpected-response',(_req,res)=>{ws.terminate();if(res.statusCode===statusCode)resolve();else reject(new Error('Expected HTTP '+statusCode+' when capacity is full, received '+res.statusCode+'.'));});ws.once('open',()=>{ws.close();reject(new Error('Server accepted a device beyond configured capacity.'));});ws.once('error',e=>{if(!ws.listenerCount('unexpected-response'))reject(e);});});}
 async function login(base,create=false) {
   const route=create?'/api/signup':'/api/login';
   const response=await fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json',Origin:base},body:JSON.stringify({name:'Load test',email,password})});
@@ -43,10 +45,13 @@ async function control(base,cookie,id,command) {
 function nextText(ws,expected) {return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>reject(new Error('Timed out waiting for command '+expected+'.')),2000);const handler=(data,isBinary)=>{if(!isBinary&&String(data)===expected){clearTimeout(timeout);ws.off('message',handler);resolve();}};ws.on('message',handler);});}
 try {
   let server=await start(),cookie=await login(server.base,true);
+  const health=await fetch(server.base+'/healthz').then(r=>r.json());
+  if(!health.ok||health.storage!=='local-file'||health.maxDeviceConnections!==10) throw new Error('Local production health configuration is incorrect.');
   sockets=await Promise.all(Array.from({length:10},(_,i)=>openSocket(server.p,'load-device-'+String(i+1).padStart(2,'0'))));
   await new Promise(r=>setTimeout(r,300));
   let snapshot=await state(server.base,cookie);
   if(snapshot.cameras.filter(c=>c.connected).length!==10) throw new Error('Expected 10 simultaneous connected cameras.');
+  await expectCapacityResponse(server.p,'load-device-11',503);
   const target=snapshot.cameras.find(c=>c.deviceIdentity==='load-device-01');
   const targetId=target?.id;
   if(!targetId) throw new Error('Device ID was not registered.');
@@ -62,6 +67,7 @@ try {
   await new Promise(r=>setTimeout(r,250));
   snapshot=await state(server.base,cookie);
   if(snapshot.cameras.filter(c=>c.prediction?.inference_id==='load-inference-1').length!==10) throw new Error('Prediction-only packets were not accepted for all cameras.');
+  if(snapshot.cameras.some(c=>c.camera_fps!==12)) throw new Error('Prediction-only packets erased the independent preview FPS value.');
   const second=await fetch(server.base+'/api/signup',{method:'POST',headers:{'Content-Type':'application/json',Origin:server.base},body:JSON.stringify({name:'Other researcher',email:'other-load-test@example.invalid',password})});
   if(!second.ok) throw new Error('Second test account could not be created.');
   const otherCookie=second.headers.get('set-cookie').split(';')[0];
@@ -69,7 +75,7 @@ try {
   const readiness=nextText(sockets[0],'P');
   await control(server.base,cookie,targetId,'P');
   await readiness;
-  sockets[0].send('READY');
+  sockets[0].send(JSON.stringify({type:'ready',ready:true}));
   await new Promise(r=>setTimeout(r,100));
   snapshot=await state(server.base,cookie);
   if(snapshot.cameras[0].ready!=='ready') throw new Error('Readiness response was not recorded.');
@@ -84,7 +90,7 @@ try {
   server=await start();cookie=await login(server.base,false);snapshot=await state(server.base,cookie);
   const restored=snapshot.cameras.find(c=>c.deviceIdentity==='load-device-01');
   if(!restored||restored.id!==targetId||restored.bed!=='TEST-BED-01') throw new Error('Device registration or bed assignment did not survive restart.');
-  console.log('PASS: 10 simultaneous devices with JPEG and prediction-only packets, R command, readiness reply, stable-ID reconnect, and persistent bed assignment after restart.');
+  console.log('PASS: 10-device capacity, local production storage, independent preview/inference telemetry, JPEG and prediction-only packets, R/P readiness, stable-ID reconnect, and persistent bed assignment after restart.');
 } finally {
   sockets.forEach(s=>s.close());
   if(child&&child.exitCode===null) child.kill();
